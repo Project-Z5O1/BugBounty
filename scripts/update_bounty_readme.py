@@ -123,11 +123,18 @@ def svg_header(width: int, height: int) -> str:
 
 
 def build_trend_svg(rows: list[dict]) -> str:
-    points, run = [], 0
+    # one point per day: multiple reports on the same date used to produce
+    # stacked duplicates that rendered as overlapping dots and labels
+    per_day: dict[dt.date, int] = defaultdict(int)
     for r in rows:
-        run += r["amount"]
-        points.append((r["date"], run))
+        per_day[r["date"]] += r["amount"]
+    points, run = [], 0
+    for d in sorted(per_day):
+        run += per_day[d]
+        points.append((d, run))
     total = run
+    n = len(points)
+    n_reports = len(rows)
 
     W, H = 880, 400
     L, R, T, B = 92, 48, 84, 76
@@ -135,13 +142,16 @@ def build_trend_svg(rows: list[dict]) -> str:
 
     step = int(nice_step(total / 4))
     top = step * math.ceil(total / step)
-    n = len(points)
 
     def X(i: int) -> float:
         return L + pw / 2 if n == 1 else L + pw * i / (n - 1)
 
     def Y(v: int) -> float:
         return T + ph * (1 - v / top)
+
+    def text_w(s: str, size: float) -> float:
+        # conservative estimate of rendered text width for collision checks
+        return len(s) * size * 0.62
 
     out = [svg_header(W, H)]
     out.append(
@@ -152,7 +162,7 @@ def build_trend_svg(rows: list[dict]) -> str:
     out.append(
         f'  <text class="title" x="{L}" y="36" font-size="18">📈 Cumulative Bounty</text>\n'
         f'  <text class="muted" x="{W - R}" y="36" font-size="13" text-anchor="end">'
-        f'{n} reports · {fmt(total)} RMB total</text>\n'
+        f'{n_reports} reports · {fmt(total)} RMB total</text>\n'
     )
 
     # horizontal grid lines + y-axis ticks
@@ -181,20 +191,52 @@ def build_trend_svg(rows: list[dict]) -> str:
         f'stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>\n'
     )
 
-    # dots + value labels + date labels (thinned out when crowded)
-    label_every = max(1, math.ceil(n / 12))
+    # dots + labels; a label is skipped when it would overlap the previously
+    # drawn one, except the last (the grand total / latest date), which evicts
+    # older labels until it fits. boxes track (left, right, index in out).
+    def place(boxes: list[tuple[float, float, int]], left: float, right: float,
+              force: bool = False) -> int | None:
+        def fits() -> bool:
+            return all(right < l - 8 or left > r + 8 for l, r, _ in boxes)
+        while force and not fits() and boxes:
+            _, _, idx = boxes.pop()
+            del out[idx]
+        if fits():
+            boxes.append((left, right, len(out)))
+            return len(out)
+        return None
+
+    vboxes: list[tuple[float, float, int]] = []
+    dboxes: list[tuple[float, float, int]] = []
     for i, (d, v) in enumerate(points):
         x, y = X(i), Y(v)
         out.append(f'  <circle class="dot" cx="{x:.1f}" cy="{y:.1f}" r="4.5" fill="{ACCENT}"/>\n')
         anchor = "start" if i == 0 else ("end" if i == n - 1 else "middle")
-        out.append(
-            f'  <text class="muted" x="{x:.1f}" y="{y - 12:.1f}" font-size="12" '
-            f'text-anchor="{anchor}" font-weight="600">{fmt(v)}</text>\n'
-        )
-        if i % label_every == 0 or i == n - 1:
-            out.append(
+
+        def box(w: float) -> tuple[float, float]:
+            # exact x-extent of a label drawn at x with this anchor
+            if anchor == "start":
+                return x, x + w
+            if anchor == "end":
+                return x - w, x
+            return x - w / 2, x + w / 2
+
+        label = fmt(v)
+        idx = place(vboxes, *box(text_w(label, 12)), force=(i == n - 1))
+        if idx is not None:
+            out.insert(
+                idx,
+                f'  <text class="muted" x="{x:.1f}" y="{y - 12:.1f}" font-size="12" '
+                f'text-anchor="{anchor}" font-weight="600">{label}</text>\n'
+            )
+
+        ds = f"{d:%Y-%m-%d}"
+        idx = place(dboxes, *box(text_w(ds, 11)), force=(i == n - 1))
+        if idx is not None:
+            out.insert(
+                idx,
                 f'  <text class="muted" x="{x:.1f}" y="{y0 + 22:.1f}" font-size="11" '
-                f'text-anchor="{anchor}">{d:%Y-%m-%d}</text>\n'
+                f'text-anchor="{anchor}">{ds}</text>\n'
             )
     out.append("</svg>\n")
     return "".join(out)
