@@ -191,19 +191,23 @@ def build_trend_svg(rows: list[dict]) -> str:
         f'stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>\n'
     )
 
-    # dots + labels; a label is skipped when it would overlap the previously
+    # dots + labels; a label is skipped when it would overlap a previously
     # drawn one, except the last (the grand total / latest date), which evicts
-    # older labels until it fits. boxes track (left, right, index in out).
+    # older labels until it fits. Labels live in their own list and are pruned
+    # by slot: an index into `out` goes stale as soon as an eviction shifts it.
+    labels: list[str | None] = []
+
     def place(boxes: list[tuple[float, float, int]], left: float, right: float,
               force: bool = False) -> int | None:
         def fits() -> bool:
             return all(right < l - 8 or left > r + 8 for l, r, _ in boxes)
         while force and not fits() and boxes:
-            _, _, idx = boxes.pop()
-            del out[idx]
+            labels[boxes.pop()[2]] = None
         if fits():
-            boxes.append((left, right, len(out)))
-            return len(out)
+            slot = len(labels)
+            labels.append(None)
+            boxes.append((left, right, slot))
+            return slot
         return None
 
     vboxes: list[tuple[float, float, int]] = []
@@ -221,23 +225,26 @@ def build_trend_svg(rows: list[dict]) -> str:
                 return x - w, x
             return x - w / 2, x + w / 2
 
+        # the rise to the next dot must not run through the label above this
+        # one; digits are at least 0.54em wide, so this only fires on a sure hit
         label = fmt(v)
-        idx = place(vboxes, *box(text_w(label, 12)), force=(i == n - 1))
-        if idx is not None:
-            out.insert(
-                idx,
+        rise = y - Y(points[i + 1][1]) if i + 1 < n else 0
+        steep = rise > 12 and (rise / (pw / (n - 1))) * (box(12 * 0.54 * len(label))[1] - x) > 12
+        slot = None if steep else place(vboxes, *box(text_w(label, 12)), force=(i == n - 1))
+        if slot is not None:
+            labels[slot] = (
                 f'  <text class="muted" x="{x:.1f}" y="{y - 12:.1f}" font-size="12" '
                 f'text-anchor="{anchor}" font-weight="600">{label}</text>\n'
             )
 
         ds = f"{d:%Y-%m-%d}"
-        idx = place(dboxes, *box(text_w(ds, 11)), force=(i == n - 1))
-        if idx is not None:
-            out.insert(
-                idx,
+        slot = place(dboxes, *box(text_w(ds, 11)), force=(i == n - 1))
+        if slot is not None:
+            labels[slot] = (
                 f'  <text class="muted" x="{x:.1f}" y="{y0 + 22:.1f}" font-size="11" '
                 f'text-anchor="{anchor}">{ds}</text>\n'
             )
+    out.extend(s for s in labels if s is not None)
     out.append("</svg>\n")
     return "".join(out)
 
